@@ -1,0 +1,59 @@
+name: Ubuntu 24.04 runner qualification
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/ubuntu-qualification.yml']
+permissions: {}
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Record host runtime and capacity
+        shell: bash
+        run: |
+          set -euo pipefail
+          . /etc/os-release
+          printf 'OS=%s\nIMAGE=%s\n' "$PRETTY_NAME" "${ImageVersion:-unknown}"
+          dpkg --print-architecture
+          /usr/bin/python3 -I -S -B --version
+          getconf GNU_LIBC_VERSION
+          nproc
+          grep '^MemAvailable:' /proc/meminfo
+          df -h /
+          test "$VERSION_ID" = '24.04'
+          test "$(dpkg --print-architecture)" = amd64
+      - name: Check isolated public Ubuntu userspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull --platform linux/amd64 ubuntu:24.04
+          image=$(docker image inspect --format '{{index .RepoDigests 0}}' ubuntu:24.04)
+          printf 'Image digest: %s\n' "$image"
+          cid=$(docker create --platform linux/amd64 --network none --read-only             --cap-drop ALL --security-opt no-new-privileges --user 65534:65534             "$image" /bin/sh -ec '
+              . /etc/os-release
+              printf "OS=%s\n" "$PRETTY_NAME"
+              test "$VERSION_ID" = 24.04
+              test "$(dpkg --print-architecture)" = amd64
+              test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.39"
+              test "$(id -u)" = 65534
+              set -- /sys/class/net/*
+              test "$#" = 1 && test "$1" = /sys/class/net/lo
+              grep -Eq "^NoNewPrivs:[[:space:]]+1$" /proc/self/status
+              grep -Eq "^CapEff:[[:space:]]+0+$" /proc/self/status
+              test ! -e /var/run/docker.sock
+              printf "ISOLATION_CHECKS=PASS\n"
+            ')
+          trap 'docker rm "$cid" >/dev/null' EXIT
+          test "$(docker inspect --format '{{len .Mounts}} {{.HostConfig.NetworkMode}} {{.HostConfig.Privileged}} {{.HostConfig.ReadonlyRootfs}}' "$cid")" = '0 none false true'
+          docker start -a "$cid"
+          test "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" = 0
+      - name: Require exact runner host versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          . /etc/os-release
+          test "$PRETTY_NAME" = 'Ubuntu 24.04.5 LTS'
+          test "$(/usr/bin/python3 -I -S -B --version)" = 'Python 3.12.3'
+          test "$(getconf GNU_LIBC_VERSION)" = 'glibc 2.39'
